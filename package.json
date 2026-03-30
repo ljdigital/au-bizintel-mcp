@@ -1,0 +1,14 @@
+{
+  "name": "au-bizintel-mcp",
+  "version": "0.1.0",
+  "description": "Australian Business Intelligence MCP Server — ABN lookup, business search, GST status for AI agents",
+  "type": "module",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js"
+  },
+  "keywords": ["mcp", "australia", "abn", "business", "intelligence", "ai"],
+  "author": "LJ Digital <jacky@ljdigital.io>",
+  "license": "MIT"
+}
