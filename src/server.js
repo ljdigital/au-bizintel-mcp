@@ -1,135 +1,107 @@
 /**
- * AU-BizIntel MCP Server v0.1.0
+ * AU-BizIntel MCP Server v0.2.0
  * Australian Business Intelligence for AI Agents
  * Built by LJ Digital — ljdigital.io
  *
- * Tools:
- *   abn_lookup         — Look up entity by ABN
- *   acn_lookup         — Look up company by ACN
- *   search_business    — Search by business/entity name
- *   check_gst_status   — Check GST registration status
- *   get_entity_details — Full entity profile
+ * Uses ABR JSON API (correct endpoints confirmed working)
+ * Tools: abn_lookup, acn_lookup, search_business, check_gst_status, get_entity_details
  */
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
+import { readFileSync, existsSync } from 'fs';
+import { join, dirname } from 'path';
+import { fileURLToPath } from 'url';
 
-// ── Config ────────────────────────────────────────────────────────────────────
-// ABR GUID — register free at https://abr.business.gov.au/Tools/WebServices
-// Set via environment variable: ABR_GUID=your-guid
+// ── Load .env if present ──────────────────────────────────────────────────────
+const __dir = dirname(fileURLToPath(import.meta.url));
+const envPath = join(__dir, '..', '.env');
+if (existsSync(envPath)) {
+  readFileSync(envPath, 'utf8').split('\n').forEach(line => {
+    const [k, v] = line.split('=');
+    if (k && v && !process.env[k]) process.env[k] = v.trim();
+  });
+}
+
 const ABR_GUID = process.env.ABR_GUID || '';
-const ABR_BASE = 'https://abr.business.gov.au/json/';
+const ABR_JSON = 'https://abr.business.gov.au/json';
 
-// ── ABR API helpers ───────────────────────────────────────────────────────────
-async function abrFetch(endpoint, params) {
-  const url = new URL(ABR_BASE + endpoint);
-  for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
+if (!ABR_GUID) {
+  console.error('WARNING: ABR_GUID not set — ABN lookups will fail. Set ABR_GUID env var.');
+}
+
+// ── ABR JSON API helpers ──────────────────────────────────────────────────────
+async function abrGet(endpoint, params) {
+  const url = new URL(`${ABR_JSON}/${endpoint}`);
   url.searchParams.set('guid', ABR_GUID);
+  url.searchParams.set('callback', 'callback');
+  for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
 
   const res = await fetch(url.toString(), {
-    headers: { 'User-Agent': 'AU-BizIntel-MCP/0.1 (ljdigital.io)' }
+    headers: { 'User-Agent': 'AU-BizIntel-MCP/0.2 (ljdigital.io)' }
   });
+  if (!res.ok) throw new Error(`ABR API HTTP ${res.status}`);
 
-  if (!res.ok) throw new Error(`ABR API error: ${res.status} ${res.statusText}`);
   const text = await res.text();
-
-  // ABR returns JSONP-style: callback({ ... }) — strip the wrapper
-  const match = text.match(/^[^(]+\((.+)\)\s*;?\s*$/s);
-  if (!match) throw new Error('Unexpected ABR response format');
-  return JSON.parse(match[1]);
+  // Strip JSONP wrapper: callback({...})
+  const json = text.replace(/^callback\(/, '').replace(/\)\s*$/, '');
+  return JSON.parse(json);
 }
 
-function formatDate(d) {
-  if (!d) return null;
-  // ABR dates come as { identifierValue: "YYYY-MM-DD" } or plain string
-  const val = typeof d === 'object' ? d.identifierValue || d : d;
-  return val || null;
+function formatGst(gstDate) {
+  if (!gstDate) return 'Not registered for GST';
+  return `GST registered from ${gstDate}`;
 }
 
-function formatEntity(data) {
-  if (!data || data.exception) {
-    const msg = data?.exception?.exceptionDescription || 'Entity not found';
-    return { found: false, error: msg };
+function formatEntity(d) {
+  if (!d || d.Message) {
+    return { found: false, error: d?.Message || 'Entity not found' };
   }
-
-  const e = data.ABRPayloadSearchResults?.response?.businessEntity202001
-         || data.ABRPayloadSearchResults?.response?.businessEntity201408
-         || null;
-
-  if (!e) return { found: false, error: 'No entity data in response' };
-
-  const abn = e.ABN?.[0]?.identifierValue || e.ABN?.identifierValue || null;
-  const abnStatus = e.ABN?.[0]?.identifierStatus || e.ABN?.identifierStatus || null;
-
-  const gstReg = e.goodsAndServicesTax;
-  const gstStatus = gstReg?.effectiveTo === '0001-01-01'
-    ? 'Registered'
-    : gstReg
-    ? `Cancelled (${gstReg.effectiveTo})`
-    : 'Not registered';
-
-  const tradingNames = [
-    ...(Array.isArray(e.mainTradingName) ? e.mainTradingName : e.mainTradingName ? [e.mainTradingName] : []),
-    ...(Array.isArray(e.otherTradingName) ? e.otherTradingName : e.otherTradingName ? [e.otherTradingName] : [])
-  ].map(t => t.organisationName || t).filter(Boolean);
-
-  const entityName =
-    e.legalName?.organisationName ||
-    `${e.legalName?.givenName || ''} ${e.legalName?.familyName || ''}`.trim() ||
-    tradingNames[0] ||
-    'Unknown';
-
-  const address = e.mainBusinessPhysicalAddress?.[0] || e.mainBusinessPhysicalAddress || {};
+  if (!d.Abn) return { found: false, error: 'No ABN in response' };
 
   return {
     found: true,
-    abn,
-    abn_status: abnStatus,
-    entity_name: entityName,
-    entity_type: e.entityType?.entityTypeCode || null,
-    entity_type_description: e.entityType?.entityDescription || null,
-    trading_names: tradingNames,
-    gst_status: gstStatus,
-    state: address.stateCode || null,
-    postcode: address.postcode || null,
-    abn_registered: formatDate(e.ABN?.[0]?.replacedFrom || e.ABN?.replacedFrom),
-    last_updated: data.ABRPayloadSearchResults?.response?.recordLastUpdatedDate || null,
+    abn: d.Abn,
+    abn_status: d.AbnStatus,
+    abn_status_from: d.AbnStatusEffectiveFrom,
+    acn: d.Acn || null,
+    entity_name: d.EntityName || null,
+    entity_type_code: d.EntityTypeCode || null,
+    entity_type: d.EntityTypeName || null,
+    business_names: d.BusinessName || [],
+    gst_registered: d.Gst || null,
+    gst_status: formatGst(d.Gst),
+    state: d.AddressState || null,
+    postcode: d.AddressPostcode || null,
+    address_date: d.AddressDate || null,
   };
 }
 
 // ── MCP Server ────────────────────────────────────────────────────────────────
-const mcp = new McpServer({
-  name: 'au-bizintel-mcp',
-  version: '0.1.0',
-});
+const mcp = new McpServer({ name: 'au-bizintel-mcp', version: '0.2.0' });
 
 // ── Tool: abn_lookup ──────────────────────────────────────────────────────────
-mcp.tool(
-  'abn_lookup',
-  'Look up an Australian business by ABN (Australian Business Number). Returns entity name, type, GST status, state, and registration details.',
-  { abn: z.string().describe('ABN to look up — 11 digits, spaces optional. Example: "51 824 753 556" or "51824753556"') },
+mcp.tool('abn_lookup',
+  'Look up an Australian business by ABN (Australian Business Number). Returns entity name, type, GST status, trading names, and location.',
+  { abn: z.string().describe('ABN — 11 digits, spaces optional. Example: "88 000 014 675"') },
   async ({ abn }) => {
+    const clean = abn.replace(/\s/g, '');
+    if (!/^\d{11}$/.test(clean))
+      return { content: [{ type: 'text', text: 'Invalid ABN — must be 11 digits.' }], isError: true };
     try {
-      const cleanAbn = abn.replace(/\s/g, '');
-      if (!/^\d{11}$/.test(cleanAbn)) {
-        return { content: [{ type: 'text', text: 'Invalid ABN — must be 11 digits.' }], isError: true };
-      }
-      const data = await abrFetch('SearchByABNv202001', { searchString: cleanAbn, includeHistoricalDetails: 'N' });
-      const entity = formatEntity(data);
-
-      if (!entity.found) {
-        return { content: [{ type: 'text', text: `ABN ${cleanAbn}: ${entity.error}` }] };
-      }
+      const d = await abrGet('AbnDetails.aspx', { abn: clean });
+      const e = formatEntity(d);
+      if (!e.found) return { content: [{ type: 'text', text: `ABN ${clean}: ${e.error}` }] };
 
       const lines = [
-        `ABN: ${entity.abn} (${entity.abn_status})`,
-        `Entity name: ${entity.entity_name}`,
-        `Entity type: ${entity.entity_type_description || entity.entity_type}`,
-        entity.trading_names.length ? `Trading names: ${entity.trading_names.join(', ')}` : null,
-        `GST status: ${entity.gst_status}`,
-        entity.state ? `Location: ${entity.state} ${entity.postcode || ''}`.trim() : null,
-        entity.last_updated ? `Last updated: ${entity.last_updated}` : null,
+        `ABN: ${e.abn} (${e.abn_status} from ${e.abn_status_from})`,
+        `Entity: ${e.entity_name}`,
+        `Type: ${e.entity_type}`,
+        e.acn ? `ACN: ${e.acn}` : null,
+        e.business_names.length ? `Trading/Business names: ${e.business_names.slice(0, 5).join(', ')}${e.business_names.length > 5 ? ` (+${e.business_names.length - 5} more)` : ''}` : null,
+        `GST: ${e.gst_status}`,
+        e.state ? `Location: ${e.state} ${e.postcode || ''}`.trim() : null,
       ].filter(Boolean);
 
       return { content: [{ type: 'text', text: lines.join('\n') }] };
@@ -139,153 +111,26 @@ mcp.tool(
   }
 );
 
-// ── Tool: search_business ─────────────────────────────────────────────────────
-mcp.tool(
-  'search_business',
-  'Search for Australian businesses by name. Returns a list of matching entities with their ABN, type, and state.',
-  {
-    name:  z.string().describe('Business or entity name to search for'),
-    state: z.string().optional().describe('Optional: filter by state code (NSW, VIC, QLD, SA, WA, TAS, NT, ACT)'),
-  },
-  async ({ name, state }) => {
-    try {
-      const params = {
-        name,
-        postcode: '',
-        legalName: 'Y',
-        tradingName: 'Y',
-        NSW: state ? (state.toUpperCase() === 'NSW' ? 'Y' : 'N') : 'Y',
-        VIC: state ? (state.toUpperCase() === 'VIC' ? 'Y' : 'N') : 'Y',
-        ACT: state ? (state.toUpperCase() === 'ACT' ? 'Y' : 'N') : 'Y',
-        SA:  state ? (state.toUpperCase() === 'SA'  ? 'Y' : 'N') : 'Y',
-        WA:  state ? (state.toUpperCase() === 'WA'  ? 'Y' : 'N') : 'Y',
-        NT:  state ? (state.toUpperCase() === 'NT'  ? 'Y' : 'N') : 'Y',
-        QLD: state ? (state.toUpperCase() === 'QLD' ? 'Y' : 'N') : 'Y',
-        TAS: state ? (state.toUpperCase() === 'TAS' ? 'Y' : 'N') : 'Y',
-        activeABNsOnly: 'Y',
-        maxResults: '10',
-      };
-
-      const data = await abrFetch('SearchByNameAdvancedSimpleProtocol2017', params);
-      const results = data?.ABRPayloadSearchResults?.response?.searchResultsList?.searchResultsRecord;
-
-      if (!results) {
-        return { content: [{ type: 'text', text: `No businesses found matching "${name}"` }] };
-      }
-
-      const list = Array.isArray(results) ? results : [results];
-      const lines = list.map((r, i) => {
-        const abn = r.ABN?.identifierValue || 'N/A';
-        const ename = r.legalName?.organisationName
-          || `${r.legalName?.givenName || ''} ${r.legalName?.familyName || ''}`.trim()
-          || r.mainName?.organisationName
-          || 'Unknown';
-        const type = r.entityType?.entityDescription || r.entityType?.entityTypeCode || '';
-        const addr = r.mainBusinessPhysicalAddress || {};
-        const loc = [addr.stateCode, addr.postcode].filter(Boolean).join(' ');
-        return `${i + 1}. ${ename}\n   ABN: ${abn} | ${type}${loc ? ` | ${loc}` : ''}`;
-      });
-
-      return { content: [{ type: 'text', text: `Found ${list.length} result(s) for "${name}":\n\n${lines.join('\n\n')}` }] };
-    } catch (err) {
-      return { content: [{ type: 'text', text: `Search error: ${err.message}` }], isError: true };
-    }
-  }
-);
-
-// ── Tool: check_gst_status ────────────────────────────────────────────────────
-mcp.tool(
-  'check_gst_status',
-  'Check if an Australian business is currently registered for GST. Returns current status and registration date.',
-  { abn: z.string().describe('ABN to check — 11 digits, spaces optional') },
-  async ({ abn }) => {
-    try {
-      const cleanAbn = abn.replace(/\s/g, '');
-      if (!/^\d{11}$/.test(cleanAbn)) {
-        return { content: [{ type: 'text', text: 'Invalid ABN — must be 11 digits.' }], isError: true };
-      }
-      const data = await abrFetch('SearchByABNv202001', { searchString: cleanAbn, includeHistoricalDetails: 'N' });
-      const entity = formatEntity(data);
-
-      if (!entity.found) {
-        return { content: [{ type: 'text', text: `ABN ${cleanAbn}: ${entity.error}` }] };
-      }
-
-      const lines = [
-        `ABN: ${entity.abn} — ${entity.entity_name}`,
-        `GST status: ${entity.gst_status}`,
-        `ABN status: ${entity.abn_status}`,
-      ];
-      return { content: [{ type: 'text', text: lines.join('\n') }] };
-    } catch (err) {
-      return { content: [{ type: 'text', text: `GST check error: ${err.message}` }], isError: true };
-    }
-  }
-);
-
-// ── Tool: get_entity_details ──────────────────────────────────────────────────
-mcp.tool(
-  'get_entity_details',
-  'Get full entity profile for an Australian business by ABN — includes all trading names, entity type, GST status, location, and registration history.',
-  { abn: z.string().describe('ABN to look up — 11 digits, spaces optional') },
-  async ({ abn }) => {
-    try {
-      const cleanAbn = abn.replace(/\s/g, '');
-      if (!/^\d{11}$/.test(cleanAbn)) {
-        return { content: [{ type: 'text', text: 'Invalid ABN — must be 11 digits.' }], isError: true };
-      }
-      const data = await abrFetch('SearchByABNv202001', { searchString: cleanAbn, includeHistoricalDetails: 'Y' });
-      const entity = formatEntity(data);
-
-      if (!entity.found) {
-        return { content: [{ type: 'text', text: `ABN ${cleanAbn}: ${entity.error}` }] };
-      }
-
-      const profile = {
-        abn: entity.abn,
-        abn_status: entity.abn_status,
-        entity_name: entity.entity_name,
-        entity_type: entity.entity_type,
-        entity_type_description: entity.entity_type_description,
-        trading_names: entity.trading_names,
-        gst_status: entity.gst_status,
-        state: entity.state,
-        postcode: entity.postcode,
-        last_updated: entity.last_updated,
-      };
-
-      return { content: [{ type: 'text', text: JSON.stringify(profile, null, 2) }] };
-    } catch (err) {
-      return { content: [{ type: 'text', text: `Details error: ${err.message}` }], isError: true };
-    }
-  }
-);
-
 // ── Tool: acn_lookup ──────────────────────────────────────────────────────────
-mcp.tool(
-  'acn_lookup',
-  'Look up an Australian company by ACN (Australian Company Number) via the ABR. Returns the registered entity details.',
-  { acn: z.string().describe('ACN to look up — 9 digits, spaces optional. Example: "004 085 616"') },
+mcp.tool('acn_lookup',
+  'Look up an Australian company by ACN (Australian Company Number).',
+  { acn: z.string().describe('ACN — 9 digits, spaces optional. Example: "000 014 675"') },
   async ({ acn }) => {
+    const clean = acn.replace(/\s/g, '');
+    if (!/^\d{9}$/.test(clean))
+      return { content: [{ type: 'text', text: 'Invalid ACN — must be 9 digits.' }], isError: true };
     try {
-      const cleanAcn = acn.replace(/\s/g, '');
-      if (!/^\d{9}$/.test(cleanAcn)) {
-        return { content: [{ type: 'text', text: 'Invalid ACN — must be 9 digits.' }], isError: true };
-      }
-      const data = await abrFetch('SearchByASICv201408', { searchString: cleanAcn, includeHistoricalDetails: 'N' });
-      const entity = formatEntity(data);
-
-      if (!entity.found) {
-        return { content: [{ type: 'text', text: `ACN ${cleanAcn}: ${entity.error}` }] };
-      }
+      const d = await abrGet('AcnDetails.aspx', { acn: clean });
+      const e = formatEntity(d);
+      if (!e.found) return { content: [{ type: 'text', text: `ACN ${clean}: ${e.error}` }] };
 
       const lines = [
-        `ACN: ${cleanAcn}`,
-        `ABN: ${entity.abn} (${entity.abn_status})`,
-        `Company name: ${entity.entity_name}`,
-        `Entity type: ${entity.entity_type_description || entity.entity_type}`,
-        `GST status: ${entity.gst_status}`,
-        entity.state ? `Location: ${entity.state} ${entity.postcode || ''}`.trim() : null,
+        `ACN: ${clean}`,
+        `ABN: ${e.abn} (${e.abn_status})`,
+        `Company: ${e.entity_name}`,
+        `Type: ${e.entity_type}`,
+        `GST: ${e.gst_status}`,
+        e.state ? `Location: ${e.state} ${e.postcode || ''}`.trim() : null,
       ].filter(Boolean);
 
       return { content: [{ type: 'text', text: lines.join('\n') }] };
@@ -295,7 +140,74 @@ mcp.tool(
   }
 );
 
-// ── Start server ──────────────────────────────────────────────────────────────
+// ── Tool: search_business ─────────────────────────────────────────────────────
+mcp.tool('search_business',
+  'Search for Australian businesses by name. Returns matching entities with ABN, type, and location.',
+  {
+    name:  z.string().describe('Business or entity name to search'),
+    state: z.string().optional().describe('Optional state filter: NSW, VIC, QLD, SA, WA, TAS, NT, ACT'),
+  },
+  async ({ name, state }) => {
+    try {
+      const d = await abrGet('MatchingNames.aspx', { name });
+      if (!d || d.Message) return { content: [{ type: 'text', text: `No results for "${name}": ${d?.Message || 'No matches'}` }] };
+
+      let results = d.Names || [];
+      if (state) results = results.filter(r => r.State?.toUpperCase() === state.toUpperCase());
+      if (!results.length) return { content: [{ type: 'text', text: `No businesses found matching "${name}"${state ? ` in ${state}` : ''}` }] };
+
+      const lines = results.slice(0, 10).map((r, i) =>
+        `${i + 1}. ${r.Name}\n   ABN: ${r.Abn} | ${r.EntityTypeCode || ''}${r.State ? ` | ${r.State} ${r.Postcode || ''}` : ''}`
+      );
+
+      return { content: [{ type: 'text', text: `Found ${results.length} result(s) for "${name}":\n\n${lines.join('\n\n')}` }] };
+    } catch (err) {
+      return { content: [{ type: 'text', text: `Search error: ${err.message}` }], isError: true };
+    }
+  }
+);
+
+// ── Tool: check_gst_status ────────────────────────────────────────────────────
+mcp.tool('check_gst_status',
+  'Check if an Australian business is registered for GST.',
+  { abn: z.string().describe('ABN — 11 digits, spaces optional') },
+  async ({ abn }) => {
+    const clean = abn.replace(/\s/g, '');
+    if (!/^\d{11}$/.test(clean))
+      return { content: [{ type: 'text', text: 'Invalid ABN — must be 11 digits.' }], isError: true };
+    try {
+      const d = await abrGet('AbnDetails.aspx', { abn: clean });
+      const e = formatEntity(d);
+      if (!e.found) return { content: [{ type: 'text', text: `ABN ${clean}: ${e.error}` }] };
+
+      return { content: [{ type: 'text', text: `${e.entity_name} (ABN ${e.abn})\n${e.gst_status}\nABN status: ${e.abn_status}` }] };
+    } catch (err) {
+      return { content: [{ type: 'text', text: `GST check error: ${err.message}` }], isError: true };
+    }
+  }
+);
+
+// ── Tool: get_entity_details ──────────────────────────────────────────────────
+mcp.tool('get_entity_details',
+  'Get full entity profile for an Australian business — all business names, GST, location, entity type as structured JSON.',
+  { abn: z.string().describe('ABN — 11 digits, spaces optional') },
+  async ({ abn }) => {
+    const clean = abn.replace(/\s/g, '');
+    if (!/^\d{11}$/.test(clean))
+      return { content: [{ type: 'text', text: 'Invalid ABN — must be 11 digits.' }], isError: true };
+    try {
+      const d = await abrGet('AbnDetails.aspx', { abn: clean });
+      const e = formatEntity(d);
+      if (!e.found) return { content: [{ type: 'text', text: `ABN ${clean}: ${e.error}` }] };
+
+      return { content: [{ type: 'text', text: JSON.stringify(e, null, 2) }] };
+    } catch (err) {
+      return { content: [{ type: 'text', text: `Details error: ${err.message}` }], isError: true };
+    }
+  }
+);
+
+// ── Start ─────────────────────────────────────────────────────────────────────
 const transport = new StdioServerTransport();
 await mcp.connect(transport);
-console.error('AU-BizIntel MCP Server v0.1.0 running (stdio)');
+console.error('AU-BizIntel MCP Server v0.2.0 running');
