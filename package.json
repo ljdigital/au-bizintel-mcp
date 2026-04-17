@@ -1,7 +1,7 @@
 {
   "name": "@ljdigital/au-bizintel-mcp",
   "version": "0.3.0",
-  "description": "Australian Business Intelligence MCP Server \u2014 ABN lookup, business search, AI prospect intelligence for AI agents",
+  "description": "Australian Business Intelligence MCP Server — ABN lookup, business search, AI prospect intelligence for AI agents",
   "type": "module",
   "main": "src/server.js",
   "scripts": {
@@ -27,7 +27,7 @@
   "homepage": "https://bizintel.ljdigital.com.au",
   "repository": {
     "type": "git",
-    "url": "https://github.com/ljdigital/au-bizintel-mcp.git"
+    "url": "git+https://github.com/ljdigital/au-bizintel-mcp.git"
   },
   "bugs": {
     "url": "https://github.com/ljdigital/au-bizintel-mcp/issues"
@@ -36,7 +36,7 @@
     "node": ">=18"
   },
   "bin": {
-    "au-bizintel-mcp": "./src/server.js"
+    "au-bizintel-mcp": "src/server.js"
   },
   "files": [
     "src/",
