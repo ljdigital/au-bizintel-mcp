@@ -1,7 +1,7 @@
 {
-  "name": "au-bizintel-mcp",
+  "name": "@ljdigital/au-bizintel-mcp",
   "version": "0.3.0",
-  "description": "Australian Business Intelligence MCP Server — ABN lookup, business search, GST status for AI agents",
+  "description": "Australian Business Intelligence MCP Server \u2014 ABN lookup, business search, AI prospect intelligence for AI agents",
   "type": "module",
   "main": "src/server.js",
   "scripts": {
@@ -12,13 +12,35 @@
     "mcp",
     "australia",
     "abn",
-    "business",
-    "intelligence",
+    "abr",
+    "business-intelligence",
+    "gst",
+    "prospect-research",
     "ai"
   ],
   "author": "LJ Digital <jacky@ljdigital.io>",
   "license": "MIT",
   "dependencies": {
     "@anthropic-ai/sdk": "^0.88.0"
-  }
+  },
+  "mcpName": "io.github.ljdigital/au-bizintel-mcp",
+  "homepage": "https://bizintel.ljdigital.com.au",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ljdigital/au-bizintel-mcp.git"
+  },
+  "bugs": {
+    "url": "https://github.com/ljdigital/au-bizintel-mcp/issues"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "bin": {
+    "au-bizintel-mcp": "./src/server.js"
+  },
+  "files": [
+    "src/",
+    "README.md",
+    "CHANGELOG.md"
+  ]
 }

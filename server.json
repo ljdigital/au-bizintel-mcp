@@ -1,0 +1,36 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.ljdigital/au-bizintel-mcp",
+  "description": "Australian Business Intelligence MCP Server — instant AI-powered profiles on 8M+ Australian businesses. Look up ABNs, search by name, check GST status, and get AI opportunity assessments via the official Australian Business Register (ABR).",
+  "version": "0.3.0",
+  "repository": {
+    "url": "https://github.com/ljdigital/au-bizintel-mcp",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "@ljdigital/au-bizintel-mcp",
+      "version": "0.3.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "ABR_GUID",
+          "description": "Your free ABR API GUID from abr.business.gov.au/Tools/WebServices",
+          "isRequired": true,
+          "isSecret": false,
+          "format": "string"
+        },
+        {
+          "name": "ANTHROPIC_API_KEY",
+          "description": "Anthropic API key — required for research_prospect tool only",
+          "isRequired": false,
+          "isSecret": true,
+          "format": "string"
+        }
+      ]
+    }
+  ]
+}
